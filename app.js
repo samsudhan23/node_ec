@@ -20,6 +20,7 @@ const supplierRoutes = require('./routes/supplierRoutes');
 const purchaseOrderRouted = require('./routes/purchaseOrderRoutes');
 const notifyRouted = require('./routes/NotifyRoutes');
 const deliveryAddressRoutes = require('./routes/deliveryAddressRoutes');
+const dashboardRoutes = require('./routes/dashboardRoutes');
 
 if (!process.env.CLOUD_NAME || !process.env.API_KEY || !process.env.API_SECRET) {
     console.error('Missing Cloudinary env vars: CLOUD_NAME, API_KEY, API_SECRET');
@@ -59,6 +60,7 @@ app.use('/api', supplierRoutes);
 app.use('/api', purchaseOrderRouted);
 app.use('/api', notifyRouted);
 app.use('/api', deliveryAddressRoutes);
+app.use('/api', dashboardRoutes);
 
 const PORT = process.env.PORT || 5000;
 
