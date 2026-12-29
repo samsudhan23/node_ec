@@ -2,12 +2,17 @@ const express = require('express');
 const router = express.Router();
 const Products = require('../model/ProductModel')
 const Notify = require('../model/NotifyModel')
+const appSettingsService = require('../services/appSettingsService');
 
 
 router.post('/notify', async (req, res) => {
   const { userId, productId, selectedSize } = req.body;
 
   try {
+    const settings = await appSettingsService.getSettings();
+    if (settings.restockNotifyEnabled === false) {
+      return res.status(403).json({ message: 'Restock notifications are currently disabled', success: false });
+    }
     const product = await Products.findById(productId);
     if (!product) {
       return res.status(404).json({ message: 'Product not found', success: false });

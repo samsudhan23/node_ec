@@ -1,0 +1,40 @@
+const mongoose = require('mongoose');
+
+const appSettingsSchema = new mongoose.Schema({
+    key: { type: String, default: 'default', unique: true },
+    storeName: { type: String, default: 'GC Cloths', trim: true },
+    storeTagline: { type: String, default: 'Fashion that fits every day', trim: true },
+    supportTitle: { type: String, default: 'GC Cloths Support', trim: true },
+    timezone: { type: String, default: 'Asia/Kolkata', trim: true },
+    locale: { type: String, default: 'en-IN', trim: true },
+    currencyCode: { type: String, default: 'INR', trim: true },
+    currencySymbol: { type: String, default: '₹', trim: true },
+    contactEmail: { type: String, default: '', trim: true },
+    contactPhone: { type: String, default: '', trim: true },
+    supportHours: { type: String, default: 'Mon–Sat, 10:00 AM – 7:00 PM', trim: true },
+    storeAddress: { type: String, default: '', trim: true },
+    storeCity: { type: String, default: '', trim: true },
+    storeCountry: { type: String, default: 'India', trim: true },
+    lowStockThreshold: { type: Number, default: 5, min: 0 },
+    trendingWishlistThreshold: { type: Number, default: 2, min: 1 },
+    minOrderAmount: { type: Number, default: 0, min: 0 },
+    allowOrderCancellation: { type: Boolean, default: true },
+    enableCod: { type: Boolean, default: true },
+    enableOnline: { type: Boolean, default: true },
+    deliveryChargePerItem: { type: Number, default: 100, min: 0 },
+    estimatedDeliveryDays: { type: Number, default: 7, min: 1 },
+    freeShippingMinAmount: { type: Number, default: 0, min: 0 },
+    defaultCountry: { type: String, default: 'India', trim: true },
+    otpEmailEnabled: { type: Boolean, default: true },
+    chatSupportEnabled: { type: Boolean, default: true },
+    restockNotifyEnabled: { type: Boolean, default: true },
+    allowRegistration: { type: Boolean, default: true },
+    otpExpiryMinutes: { type: Number, default: 5, min: 1 },
+    passwordMinLength: { type: Number, default: 6, min: 6, max: 32 },
+    resetTokenExpiryMinutes: { type: Number, default: 60, min: 5 },
+    pageTitle: { type: String, default: 'GC', trim: true },
+    metaDescription: { type: String, default: 'Shop clothing and everyday fashion at GC Cloths.', trim: true },
+    metaKeywords: { type: String, default: 'clothing, fashion, GC Cloths', trim: true }
+}, { timestamps: true });
+
+module.exports = mongoose.model('appsettings', appSettingsSchema);

@@ -41,6 +41,10 @@ router.post('/products', productUpload, async (req, res) => {
         }
 
         req.body.inStock = totalStock > 0;
+        req.body.memberOnly = req.body.memberOnly === true || req.body.memberOnly === 'true';
+        if (req.body.memberPrice === '' || req.body.memberPrice === undefined) {
+            delete req.body.memberPrice;
+        }
 
         const existingProducts = await Products.findOne({ productName, category });
         if (existingProducts) {
@@ -95,6 +99,12 @@ router.put('/updateProducts/:id', productUpload, async (req, res) => {
                 : 0;
         } else if (req.body.discountPrice !== undefined && req.body.discountPrice !== null && req.body.discountPrice !== '') {
             req.body.discountPrice = parseFloat(req.body.discountPrice) || 0;
+        }
+        if (req.body.memberOnly !== undefined) {
+            req.body.memberOnly = req.body.memberOnly === true || req.body.memberOnly === 'true';
+        }
+        if (req.body.memberPrice === '') {
+            req.body.memberPrice = undefined;
         }
 
         const products = await Products.findById(req.params.id);

@@ -27,6 +27,13 @@ const productSchema = new mongoose.Schema({
     discountPrice: {
         type: Number,
     },
+    memberOnly: {
+        type: Boolean,
+        default: false
+    },
+    memberPrice: {
+        type: Number,
+    },
     // slug: { type: String, required: true },
     gallery: {
         type: [String],

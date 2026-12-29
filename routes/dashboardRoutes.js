@@ -4,6 +4,7 @@ const Users = require('../model/User');
 const Orders = require('../model/placeOrderModel');
 const { parseDashboardQuery } = require('../utils/dashboardRange');
 const dashboard = require('../services/dashboardService');
+const appSettingsService = require('../services/appSettingsService');
 
 const router = express.Router();
 
@@ -11,6 +12,10 @@ function ensureDashboardIndexes() {
     Orders.collection.createIndex({ placedAt: 1, orderStatus: 1, paymentStatus: 1 }).catch(() => {});
     Orders.collection.createIndex({ userId: 1, paymentStatus: 1 }).catch(() => {});
     Users.collection.createIndex({ role: 1, createdAt: 1 }).catch(() => {});
+    const Membership = require('../model/Membership');
+    const MembershipPayment = require('../model/MembershipPayment');
+    Membership.collection.createIndex({ status: 1, createdAt: 1 }).catch(() => {});
+    MembershipPayment.collection.createIndex({ status: 1, paidAt: 1 }).catch(() => {});
 }
 
 if (mongoose.connection.readyState === 1) {
@@ -47,7 +52,11 @@ function sendError(res, error) {
 function handle(loader) {
     return async (req, res) => {
         try {
-            const query = parseDashboardQuery(req.query);
+            const settings = await appSettingsService.getSettings();
+            const query = parseDashboardQuery({
+                ...req.query,
+                lowStock: req.query.lowStock || settings.lowStockThreshold
+            });
             const result = await loader(query);
             return res.status(200).json({ success: true, code: 200, result });
         } catch (error) {
@@ -64,6 +73,7 @@ router.get('/admin/dashboard/inventory', requireAdmin, handle(dashboard.getInven
 router.get('/admin/dashboard/customers', requireAdmin, handle(dashboard.getCustomers));
 router.get('/admin/dashboard/payments', requireAdmin, handle(dashboard.getPayments));
 router.get('/admin/dashboard/insights', requireAdmin, handle(dashboard.getInsights));
+router.get('/admin/dashboard/membership', requireAdmin, handle(dashboard.getMembership));
 router.get('/admin/dashboard', requireAdmin, handle(dashboard.getDashboard));
 
 module.exports = router;

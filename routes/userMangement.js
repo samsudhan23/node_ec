@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcrypt');
 const Users = require('../model/User');
+const membershipService = require('../services/membershipService');
 const uploadAvatar = require('../utils/multerUserAvatar');
 const { deleteCloudinaryAsset } = require('../utils/cloudinaryImage');
 
@@ -71,6 +72,13 @@ router.post('/saveUser', uploadAvatar.single('avatar'), async (req, res) => {
 
         const newUser = new Users(userData);
         await newUser.save();
+        if (newUser.role === 'user') {
+            try {
+                await membershipService.startTrialForUser(newUser.id);
+            } catch (membershipError) {
+                console.error('Membership trial start failed:', membershipError.message);
+            }
+        }
 
         const userResponse = formatUserAvatar(newUser.toObject());
         return res.status(200).json({ message: 'User saved Successfully', result: userResponse, code: 200, success: true });

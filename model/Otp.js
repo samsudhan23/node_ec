@@ -14,9 +14,10 @@ const OtpSchema = new mongoose.Schema({
     },
     createdAt: {
         type: Date,
-        default: Date.now,
-        expires: 300 //5 minutes
+        default: Date.now
     }
 });
+
+OtpSchema.index({ otpExpiry: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model('Otp', OtpSchema)

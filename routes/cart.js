@@ -3,6 +3,7 @@ const router = express.Router();
 const Cart = require('../model/cartModel');
 const Products = require('../model/ProductModel');
 const { resolveProductImageUrl } = require('../utils/cloudinaryImage');
+const membershipService = require('../services/membershipService');
 // Save Cart
 router.post('/cart/add', async (req, res) => {
     const { userId, productId, quantity, selectedSize } = req.body;
@@ -10,6 +11,16 @@ router.post('/cart/add', async (req, res) => {
         const product = await Products.findById(productId);
         if (!product) {
             return res.status(404).json({ message: 'Product not found', result: [] });
+        }
+        if (product.memberOnly) {
+            const membership = userId ? await membershipService.serializeMembership(await membershipService.ensureMembershipForUser(userId)) : null;
+            if (!membership?.eligible) {
+                return res.status(403).json({
+                    message: 'This product is available only for active members',
+                    result: [],
+                    status: false
+                });
+            }
         }
         // Find stock for the selected size
         const sizeInfo = product.sizeStock.find(val => val.size === selectedSize);

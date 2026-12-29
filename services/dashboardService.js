@@ -3,6 +3,10 @@ const Products = require('../model/ProductModel');
 const Users = require('../model/User');
 const Wishlist = require('../model/wishlistModel');
 const Cart = require('../model/cartModel');
+const Membership = require('../model/Membership');
+const MembershipPayment = require('../model/MembershipPayment');
+const MembershipPlan = require('../model/MembershipPlan');
+const membershipService = require('./membershipService');
 const { growthPercent, fillSeries } = require('../utils/dashboardRange');
 
 const TZ = 'Asia/Kolkata';
@@ -972,8 +976,365 @@ async function getInsights(query) {
     };
 }
 
+function expiryDateExpression() {
+    return {
+        $cond: [
+            { $eq: ['$status', 'trial'] },
+            '$trialExpiryDate',
+            { $ifNull: ['$paidExpiryDate', '$trialExpiryDate'] }
+        ]
+    };
+}
+
+async function membershipSeries(Model, match, dateField, granularity, valueExpr) {
+    const unit = granularity === 'month' ? 'month' : granularity === 'week' ? 'week' : 'day';
+    const rows = await Model.aggregate([
+        { $match: match },
+        {
+            $addFields: {
+                bucket: {
+                    $dateTrunc: {
+                        date: `$${dateField}`,
+                        unit,
+                        timezone: TZ,
+                        startOfWeek: 'monday'
+                    }
+                }
+            }
+        },
+        {
+            $group: {
+                _id: {
+                    $dateToString: {
+                        format: groupFormat(granularity),
+                        date: '$bucket',
+                        timezone: TZ
+                    }
+                },
+                value: valueExpr
+            }
+        },
+        { $sort: { _id: 1 } }
+    ]);
+    return rows.map((row) => ({ label: row._id, value: row.value }));
+}
+
+async function paidMembershipRevenue(start, end) {
+    const [row] = await MembershipPayment.aggregate([
+        {
+            $match: {
+                status: 'paid',
+                $or: [
+                    { paidAt: { $gte: start, $lte: end } },
+                    { paidAt: null, createdAt: { $gte: start, $lte: end } }
+                ]
+            }
+        },
+        { $group: { _id: null, total: { $sum: { $ifNull: ['$amount', 0] } }, count: { $sum: 1 } } }
+    ]);
+    return { total: roundMoney(row?.total || 0), count: row?.count || 0 };
+}
+
+async function getMembership(query) {
+    await membershipService.expireDueMemberships();
+
+    const now = new Date();
+    const in7 = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const in30 = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const eligible = ['trial', 'active', 'pending_payment'];
+
+    const [
+        total,
+        previousTotal,
+        active,
+        previousActive,
+        trial,
+        previousTrial,
+        expired,
+        previousExpired,
+        cancelled,
+        pending,
+        newMembers,
+        previousNewMembers,
+        newTrials,
+        previousNewTrials,
+        newPaid,
+        previousNewPaid,
+        newlyExpired,
+        previousNewlyExpired,
+        revenue,
+        previousRevenue,
+        lifetimeRevenue,
+        statusRows,
+        registrationRows,
+        revenueRows,
+        expiryFacet,
+        recent
+    ] = await Promise.all([
+        Membership.countDocuments({}),
+        Membership.countDocuments({ createdAt: { $lte: query.prevEnd } }),
+        Membership.countDocuments({ status: 'active' }),
+        Membership.countDocuments({ status: 'active', createdAt: { $lte: query.prevEnd } }),
+        Membership.countDocuments({ status: 'trial' }),
+        Membership.countDocuments({ status: 'trial', createdAt: { $lte: query.prevEnd } }),
+        Membership.countDocuments({ status: 'expired' }),
+        Membership.countDocuments({ status: 'expired', createdAt: { $lte: query.prevEnd } }),
+        Membership.countDocuments({ status: 'cancelled' }),
+        Membership.countDocuments({ status: 'pending_payment' }),
+        Membership.countDocuments({ createdAt: { $gte: query.start, $lte: query.end } }),
+        Membership.countDocuments({ createdAt: { $gte: query.prevStart, $lte: query.prevEnd } }),
+        Membership.countDocuments({ status: 'trial', trialStartDate: { $gte: query.start, $lte: query.end } }),
+        Membership.countDocuments({ status: 'trial', trialStartDate: { $gte: query.prevStart, $lte: query.prevEnd } }),
+        MembershipPayment.countDocuments({
+            status: 'paid',
+            $or: [
+                { paidAt: { $gte: query.start, $lte: query.end } },
+                { paidAt: null, createdAt: { $gte: query.start, $lte: query.end } }
+            ]
+        }),
+        MembershipPayment.countDocuments({
+            status: 'paid',
+            $or: [
+                { paidAt: { $gte: query.prevStart, $lte: query.prevEnd } },
+                { paidAt: null, createdAt: { $gte: query.prevStart, $lte: query.prevEnd } }
+            ]
+        }),
+        Membership.countDocuments({
+            status: 'expired',
+            $or: [
+                { paidExpiryDate: { $gte: query.start, $lte: query.end } },
+                { paidExpiryDate: null, trialExpiryDate: { $gte: query.start, $lte: query.end } }
+            ]
+        }),
+        Membership.countDocuments({
+            status: 'expired',
+            $or: [
+                { paidExpiryDate: { $gte: query.prevStart, $lte: query.prevEnd } },
+                { paidExpiryDate: null, trialExpiryDate: { $gte: query.prevStart, $lte: query.prevEnd } }
+            ]
+        }),
+        paidMembershipRevenue(query.start, query.end),
+        paidMembershipRevenue(query.prevStart, query.prevEnd),
+        MembershipPayment.aggregate([
+            { $match: { status: 'paid' } },
+            { $group: { _id: null, total: { $sum: { $ifNull: ['$amount', 0] } } } }
+        ]),
+        Membership.aggregate([
+            { $group: { _id: '$status', count: { $sum: 1 } } }
+        ]),
+        membershipSeries(
+            Membership,
+            { createdAt: { $gte: query.start, $lte: query.end } },
+            'createdAt',
+            query.granularity,
+            { $sum: 1 }
+        ),
+        MembershipPayment.aggregate([
+            {
+                $match: {
+                    status: 'paid',
+                    $or: [
+                        { paidAt: { $gte: query.start, $lte: query.end } },
+                        { paidAt: null, createdAt: { $gte: query.start, $lte: query.end } }
+                    ]
+                }
+            },
+            { $addFields: { paidDate: { $ifNull: ['$paidAt', '$createdAt'] } } },
+            {
+                $addFields: {
+                    bucket: {
+                        $dateTrunc: {
+                            date: '$paidDate',
+                            unit: query.granularity === 'month' ? 'month' : query.granularity === 'week' ? 'week' : 'day',
+                            timezone: TZ,
+                            startOfWeek: 'monday'
+                        }
+                    }
+                }
+            },
+            {
+                $group: {
+                    _id: {
+                        $dateToString: {
+                            format: groupFormat(query.granularity),
+                            date: '$bucket',
+                            timezone: TZ
+                        }
+                    },
+                    value: { $sum: { $ifNull: ['$amount', 0] } }
+                }
+            },
+            { $sort: { _id: 1 } }
+        ]),
+        Membership.aggregate([
+            { $addFields: { expiryDate: expiryDateExpression() } },
+            {
+                $facet: {
+                    expired: [{ $match: { status: 'expired' } }, { $count: 'count' }],
+                    cancelled: [{ $match: { status: 'cancelled' } }, { $count: 'count' }],
+                    expiring7: [{
+                        $match: {
+                            status: { $in: eligible },
+                            expiryDate: { $gt: now, $lte: in7 }
+                        }
+                    }, { $count: 'count' }],
+                    expiring30: [{
+                        $match: {
+                            status: { $in: eligible },
+                            expiryDate: { $gt: in7, $lte: in30 }
+                        }
+                    }, { $count: 'count' }],
+                    later: [{
+                        $match: {
+                            status: { $in: eligible },
+                            expiryDate: { $gt: in30 }
+                        }
+                    }, { $count: 'count' }],
+                    upcoming: [
+                        {
+                            $match: {
+                                status: { $in: eligible },
+                                expiryDate: { $gt: now, $lte: in30 }
+                            }
+                        },
+                        { $sort: { expiryDate: 1 } },
+                        { $limit: 8 },
+                        {
+                            $lookup: {
+                                from: Users.collection.collectionName,
+                                localField: 'userId',
+                                foreignField: '_id',
+                                as: 'user'
+                            }
+                        },
+                        { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
+                        {
+                            $lookup: {
+                                from: MembershipPlan.collection.collectionName,
+                                localField: 'planId',
+                                foreignField: '_id',
+                                as: 'plan'
+                            }
+                        },
+                        { $unwind: { path: '$plan', preserveNullAndEmptyArrays: true } },
+                        {
+                            $project: {
+                                membershipId: 1,
+                                status: 1,
+                                membershipType: 1,
+                                expiryDate: 1,
+                                name: '$user.name',
+                                email: '$user.email',
+                                planName: '$plan.name'
+                            }
+                        }
+                    ]
+                }
+            }
+        ]),
+        Membership.find({ createdAt: { $gte: query.start, $lte: query.end } })
+            .populate('userId', 'name email')
+            .populate('planId', 'name')
+            .sort({ createdAt: -1 })
+            .limit(8)
+            .lean()
+    ]);
+
+    const statusMap = Object.fromEntries((statusRows || []).map((row) => [row._id, row.count]));
+    const expiry = expiryFacet[0] || {};
+    const overview = {
+        expired: expiry.expired?.[0]?.count || 0,
+        cancelled: expiry.cancelled?.[0]?.count || 0,
+        expiring7: expiry.expiring7?.[0]?.count || 0,
+        expiring30: expiry.expiring30?.[0]?.count || 0,
+        later: expiry.later?.[0]?.count || 0
+    };
+
+    return {
+        totalMembers: {
+            value: total,
+            newInPeriod: newMembers,
+            growth: growthPercent(newMembers, previousNewMembers),
+            basis: 'Every stored membership record. Growth compares new memberships created in each period.'
+        },
+        active: {
+            value: active,
+            newInPeriod: newPaid,
+            growth: growthPercent(newPaid, previousNewPaid),
+            basis: 'Current memberships with status active. Growth compares paid membership payments in each period.'
+        },
+        trial: {
+            value: trial,
+            newInPeriod: newTrials,
+            growth: growthPercent(newTrials, previousNewTrials),
+            basis: 'Current free-trial memberships. Growth compares trials started in each period.'
+        },
+        expired: {
+            value: expired,
+            newInPeriod: newlyExpired,
+            growth: growthPercent(newlyExpired, previousNewlyExpired),
+            basis: 'Current expired memberships after due records are refreshed. Growth compares expiries dated in each period.'
+        },
+        revenue: {
+            value: revenue.total,
+            payments: revenue.count,
+            lifetime: roundMoney(lifetimeRevenue[0]?.total || 0),
+            growth: growthPercent(revenue.total, previousRevenue.total),
+            basis: 'Paid membership payments in the selected period. Failed, pending and cancelled payments are excluded.'
+        },
+        cancelled,
+        pending,
+        previousTotal,
+        previousActive,
+        previousTrial,
+        previousExpired,
+        statuses: ['trial', 'active', 'expired', 'cancelled', 'pending_payment'].map((status) => ({
+            status,
+            count: statusMap[status] || 0
+        })),
+        registrationTrend: fillSeries(
+            query.start,
+            query.end,
+            query.granularity,
+            registrationRows.map((row) => ({ label: row.label, orders: row.value, revenue: 0 }))
+        ).map((point) => ({ label: point.label, count: point.orders })),
+        revenueTrend: fillSeries(
+            query.start,
+            query.end,
+            query.granularity,
+            revenueRows.map((row) => ({ label: row._id || row.label, revenue: roundMoney(row.value), orders: 0 }))
+        ).map((point) => ({ label: point.label, revenue: point.revenue })),
+        expiryOverview: [
+            { label: 'Expired', count: overview.expired },
+            { label: 'Next 7 days', count: overview.expiring7 },
+            { label: '8-30 days', count: overview.expiring30 },
+            { label: 'After 30 days', count: overview.later },
+            { label: 'Cancelled', count: overview.cancelled }
+        ],
+        upcomingExpiries: (expiry.upcoming || []).map((row) => ({
+            membershipId: row.membershipId,
+            name: row.name || 'Unknown customer',
+            email: row.email || '',
+            status: row.status,
+            planName: row.planName || (row.status === 'trial' ? 'Free Trial' : '—'),
+            expiryDate: row.expiryDate
+        })),
+        recent: (recent || []).map((row) => ({
+            membershipId: row.membershipId,
+            name: row.userId?.name || 'Unknown customer',
+            email: row.userId?.email || '',
+            status: row.status,
+            membershipType: row.membershipType,
+            planName: row.planId?.name || (row.status === 'trial' || row.membershipType === 'trial' ? 'Free Trial' : '—'),
+            createdAt: row.createdAt,
+            expiryDate: row.status === 'trial' ? row.trialExpiryDate : (row.paidExpiryDate || row.trialExpiryDate)
+        })),
+        granularity: query.granularity
+    };
+}
+
 async function getDashboard(query) {
-    const [summary, sales, orders, products, inventory, customers, payments, insights] = await Promise.all([
+    const [summary, sales, orders, products, inventory, customers, payments, insights, membership] = await Promise.all([
         getSummary(query),
         getSales(query),
         getOrders(query),
@@ -981,7 +1342,8 @@ async function getDashboard(query) {
         getInventory(query),
         getCustomers(query),
         getPayments(query),
-        getInsights(query)
+        getInsights(query),
+        getMembership(query)
     ]);
 
     return {
@@ -1001,6 +1363,7 @@ async function getDashboard(query) {
         customers,
         payments,
         insights,
+        membership,
         unavailable: UNAVAILABLE
     };
 }
@@ -1014,5 +1377,6 @@ module.exports = {
     getCustomers,
     getPayments,
     getInsights,
+    getMembership,
     getDashboard
 };

@@ -1,8 +1,76 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const wishLists = require('../model/wishlistModel');
 const Products = require('../model/ProductModel');
+const Users = require('../model/User');
 const { resolveProductImageUrl } = require('../utils/cloudinaryImage');
+const appSettingsService = require('../services/appSettingsService');
+
+async function getTrendingThreshold() {
+    const settings = await appSettingsService.getSettings();
+    return Math.max(1, Number(settings.trendingWishlistThreshold) || 2);
+}
+
+function toObjectId(id) {
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) return null;
+    return new mongoose.Types.ObjectId(id);
+}
+
+async function getWishlistPopularityCounts() {
+    return wishLists.aggregate([
+        {
+            $lookup: {
+                from: Users.collection.collectionName,
+                localField: 'userId',
+                foreignField: '_id',
+                as: 'userDoc'
+            }
+        },
+        {
+            $lookup: {
+                from: Products.collection.collectionName,
+                localField: 'productId',
+                foreignField: '_id',
+                as: 'productDoc'
+            }
+        },
+        { $match: { 'userDoc.0': { $exists: true }, 'productDoc.0': { $exists: true } } },
+        {
+            $group: {
+                _id: '$productId',
+                userIds: { $addToSet: '$userId' }
+            }
+        },
+        {
+            $project: {
+                _id: 0,
+                productId: { $toString: '$_id' },
+                count: { $size: '$userIds' }
+            }
+        }
+    ]);
+}
+
+async function getProductWishlistCount(productId) {
+    const objectId = toObjectId(productId);
+    if (!objectId) return 0;
+    const rows = await wishLists.aggregate([
+        { $match: { productId: objectId } },
+        {
+            $lookup: {
+                from: Users.collection.collectionName,
+                localField: 'userId',
+                foreignField: '_id',
+                as: 'userDoc'
+            }
+        },
+        { $match: { 'userDoc.0': { $exists: true } } },
+        { $group: { _id: '$userId' } },
+        { $count: 'count' }
+    ]);
+    return rows[0]?.count || 0;
+}
 
 // Save wishlist
 router.post('/wishList/post', async (req, res) => {
@@ -15,7 +83,9 @@ router.post('/wishList/post', async (req, res) => {
         const newWishList = new wishLists({ userId, productId });
         await Products.findByIdAndUpdate(productId, { isWishlisted: true });
         await newWishList.save();
-        return res.status(200).json({ message: 'Product Added successfully', result: newWishList, code: 200, success: true, });
+        const wishlistCount = await getProductWishlistCount(productId);
+        const threshold = await getTrendingThreshold();
+        return res.status(200).json({ message: 'Product Added successfully', result: newWishList, code: 200, success: true, wishlistCount, isTrending: wishlistCount >= threshold });
     }
     catch (error) {
         res.status(500).json({ message: 'Server Error' })
@@ -43,6 +113,23 @@ router.put('/wishList/update/:id', async (req, res) => {
         return res.status(500).json({ message: 'Server Error' })
     }
 })
+// Unique wishlist counts per product. Used for trending fire-heart display.
+router.get('/wishList/counts', async (req, res) => {
+    try {
+        const result = await getWishlistPopularityCounts();
+        const threshold = await getTrendingThreshold();
+        return res.status(200).json({
+            result,
+            threshold,
+            code: 200,
+            success: true
+        });
+    }
+    catch (error) {
+        res.status(500).json({ message: 'Server Error' })
+    }
+})
+
 // Get WishList (with optional userId filter)
 router.get('/wishList/get', async (req, res) => {
     try {
@@ -91,8 +178,13 @@ router.post('/wishList/delete', async (req, res) => {
         if (!wishlistId) {
             return res.status(404).json({ message: "Product doesn't exists", result: [] })
         }
+        const productIds = [...new Set(wishlistId.map((item) => String(item.productId)).filter(Boolean))];
         await wishLists.deleteMany({ _id: { $in: ids } });
-        return res.status(200).json({ code: 200, success: true, message: 'Product Removed successfully', })
+        const wishlistCounts = {};
+        for (const productId of productIds) {
+            wishlistCounts[productId] = await getProductWishlistCount(productId);
+        }
+        return res.status(200).json({ code: 200, success: true, message: 'Product Removed successfully', wishlistCounts })
     }
     catch (error) {
         res.status(500).json({ message: 'Server Error' })
